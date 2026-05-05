@@ -1,7 +1,6 @@
 //! State changes that are not related to transactions.
 
 use super::{calc, BlockExecutionError};
-use alloc::boxed::Box;
 use alloy_consensus::BlockHeader;
 use alloy_eips::eip4895::Withdrawal;
 use alloy_hardforks::EthereumHardforks;
@@ -116,19 +115,16 @@ where
             BlockExecutionError::msg("could not load account for balance increment")
         })?;
 
-        let account = cache_account.as_ref().ok_or_else(|| {
+        let info = cache_account.as_ref().ok_or_else(|| {
             BlockExecutionError::msg("could not load account for balance increment")
         })?;
 
-        Ok((
-            *address,
-            Account {
-                info: account.clone(),
-                original_info: Box::new(account.clone()),
-                status: AccountStatus::Touched,
-                ..Default::default()
-            },
-        ))
+        let mut account = Account::default();
+        account.info = info.clone();
+        account.status = AccountStatus::Touched;
+        account.set_current_info_as_original();
+
+        Ok((*address, account))
     };
 
     balance_increments

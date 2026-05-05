@@ -3,7 +3,7 @@
 //! This module provides helper functions for RPC implementations, including:
 //! - Block and state overrides
 
-use alloc::{boxed::Box, collections::BTreeMap};
+use alloc::collections::BTreeMap;
 use alloy_primitives::{keccak256, map::HashMap, Address, B256, U256};
 use alloy_rpc_types_eth::{
     state::{AccountOverride, StateOverride},
@@ -13,7 +13,7 @@ use revm::{
     bytecode::BytecodeDecodeError,
     context::BlockEnv,
     database::{CacheDB, State},
-    state::{Account, AccountStatus, Bytecode, EvmStorageSlot},
+    state::{Account, AccountStatus, Bytecode, EvmStorageSlot, TransactionId},
     Database, DatabaseCommit,
 };
 
@@ -125,14 +125,14 @@ where
 
 /// Applies a single [`AccountOverride`] to the database.
 fn apply_account_override<DB>(
-    account: Address,
+    address: Address,
     account_override: AccountOverride,
     db: &mut DB,
 ) -> Result<(), StateOverrideError<DB::Error>>
 where
     DB: Database + DatabaseCommit,
 {
-    let mut info = db.basic(account).map_err(StateOverrideError::Database)?.unwrap_or_default();
+    let mut info = db.basic(address).map_err(StateOverrideError::Database)?.unwrap_or_default();
 
     if let Some(nonce) = account_override.nonce {
         info.nonce = nonce;
@@ -147,29 +147,22 @@ where
     }
 
     // Create a new account marked as touched
-    let mut acc = revm::state::Account {
-        info: info.clone(),
-        original_info: Box::new(info),
-        status: AccountStatus::Touched,
-        storage: Default::default(),
-        transaction_id: 0,
-    };
+    let mut acc = Account::default();
+    acc.info = info.clone();
+    acc.status = AccountStatus::Touched;
+    acc.set_current_info_as_original();
 
     let storage_diff = match (account_override.state, account_override.state_diff) {
-        (Some(_), Some(_)) => return Err(StateOverrideError::BothStateAndStateDiff(account)),
+        (Some(_), Some(_)) => return Err(StateOverrideError::BothStateAndStateDiff(address)),
         (None, None) => None,
         // If we need to override the entire state, we firstly mark account as destroyed to clear
         // its storage, and then we mark it is "NewlyCreated" to make sure that old storage won't be
         // used.
         (Some(state), None) => {
+            let mut account = Account::default();
+            account.status = AccountStatus::SelfDestructed | AccountStatus::Touched;
             // Destroy the account to ensure that its storage is cleared
-            db.commit(HashMap::from_iter([(
-                account,
-                Account {
-                    status: AccountStatus::SelfDestructed | AccountStatus::Touched,
-                    ..Default::default()
-                },
-            )]));
+            db.commit(HashMap::from_iter([(address, account)]));
             // Mark the account as created to ensure that old storage is not read
             acc.mark_created();
             Some(state)
@@ -197,13 +190,13 @@ where
                     original_value: (!value).into(),
                     present_value: value.into(),
                     is_cold: false,
-                    transaction_id: 0,
+                    transaction_id: TransactionId::new(0).unwrap(),
                 },
             );
         }
     }
 
-    db.commit(HashMap::from_iter([(account, acc)]));
+    db.commit(HashMap::from_iter([(address, acc)]));
 
     Ok(())
 }

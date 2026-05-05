@@ -3,10 +3,9 @@
 use crate::{Evm, EvmFactory, FromRecoveredTx, FromTxWithEncoded, RecoveredTx, ToTxEnv};
 use alloc::{boxed::Box, vec::Vec};
 use alloy_consensus::transaction::Recovered;
-use alloy_eips::{eip2718::WithEncoded, eip7685::Requests};
+use alloy_eips::{eip2718::WithEncoded, eip7685::Requests, eip7928::BlockAccessList};
 use revm::{
-    context::result::ResultAndState, context_interface::either::Either, inspector::NoOpInspector,
-    Inspector,
+    Inspector, context::result::ResultAndState, context_interface::either::Either, inspector::NoOpInspector,
 };
 
 mod error;
@@ -39,6 +38,8 @@ pub struct BlockExecutionResult<T> {
     pub gas_used: u64,
     /// Blob gas used by the block.
     pub blob_gas_used: u64,
+    /// The block access list.
+    pub block_access_list: Option<BlockAccessList>,
 }
 
 impl<T> Default for BlockExecutionResult<T> {
@@ -48,6 +49,7 @@ impl<T> Default for BlockExecutionResult<T> {
             requests: Default::default(),
             gas_used: 0,
             blob_gas_used: 0,
+            block_access_list: None,
         }
     }
 }
@@ -338,6 +340,20 @@ pub trait BlockExecutor {
         tx: impl ExecutableTx<Self>,
     ) -> Result<Self::Result, BlockExecutionError>;
 
+    /// Executes a single transaction without committing state changes.
+    /// 
+    /// Implementors must override this method to support out-of-order execution.
+    fn execute_transaction_with_index(
+        &mut self,
+        tx: impl ExecutableTx<Self>,
+        index: usize,
+    ) -> Result<Self::Result, BlockExecutionError> {
+        if self.receipts().len() != index {
+            return Err(BlockExecutionError::msg("out-of-order execution is not supported"));
+        }
+        self.execute_transaction_without_commit(tx)
+    }
+
     /// Commits a previously executed transaction's state changes.
     ///
     /// Takes the output from
@@ -516,7 +532,7 @@ pub trait BlockExecutorFactory: 'static {
     ///   block.
     /// - Should be lightweight (use references where possible)
     /// - Contains only block-level data, not transaction-specific data
-    type ExecutionCtx<'a>: Clone;
+    type ExecutionCtx<'a>: Send + Sync + Clone;
 
     /// Transaction type used by the executor, see [`BlockExecutor::Transaction`].
     ///
